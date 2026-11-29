@@ -38,6 +38,7 @@ import {
   workflowStatusOf,
 } from './history';
 import { createRedactor, Redactor } from './redact';
+import { OAuthTokenProvider } from './oauth';
 
 const MAX_STREAM_SCAN = 500; // default scan bound; configured per cluster in TemporalConfig
 const MAX_HISTORY_EVENTS = 2000;
@@ -612,18 +613,25 @@ function sanitiseGraph(
 }
 
 async function defaultConnect(cluster: ClusterConfig): Promise<Connection> {
-  return Connection.connect({
-    address: cluster.address,
-    tls: cluster.tls
-      ? {
-          serverNameOverride: cluster.tlsServerName,
-          serverRootCACertificate: cluster.tlsCaData
-            ? Buffer.from(cluster.tlsCaData, 'utf8')
-            : undefined,
-        }
-      : undefined,
-    apiKey: cluster.apiKey,
-  });
+  const oauth = cluster.oauth ? new OAuthTokenProvider(cluster.oauth) : undefined;
+  try {
+    await oauth?.getToken();
+    return await Connection.connect({
+      address: cluster.address,
+      tls: cluster.tls
+        ? {
+            serverNameOverride: cluster.tlsServerName,
+            serverRootCACertificate: cluster.tlsCaData
+              ? Buffer.from(cluster.tlsCaData, 'utf8')
+              : undefined,
+          }
+        : undefined,
+      apiKey: oauth ? () => oauth.currentToken() : cluster.apiKey,
+    });
+  } catch (error) {
+    oauth?.close();
+    throw error;
+  }
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {

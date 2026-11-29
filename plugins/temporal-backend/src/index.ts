@@ -9,4 +9,4 @@ export { deriveStages } from './history';
 export type { DeriveInput, HistoryEvent, PendingActivity } from './history';
 export { createRedactor, DEFAULT_REDACTION_PATTERNS } from './redact';
 export { readTemporalConfig } from './config';
-export type { ClusterConfig, TemporalConfig } from './config';
+export type { ClusterConfig, OAuthConfig, TemporalConfig } from './config';

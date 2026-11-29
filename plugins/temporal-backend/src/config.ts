@@ -6,6 +6,12 @@
 import { Config } from '@backstage/config';
 import { DEFAULT_REDACTION_PATTERNS } from './redact';
 
+export interface OAuthConfig {
+  tokenUrl: string;
+  clientId: string;
+  clientSecret: string;
+}
+
 export interface ClusterConfig {
   name: string;
   address: string;
@@ -14,6 +20,7 @@ export interface ClusterConfig {
   tlsServerName?: string;
   tlsCaData?: string;
   apiKey?: string;
+  oauth?: OAuthConfig;
   uiBaseUrl?: string;
   streamPrefix: string;
   workflowTypes: string[];
@@ -40,6 +47,21 @@ export function readTemporalConfig(config: Config): TemporalConfig {
       if (!tls && (tlsServerName || tlsCaData)) {
         throw new Error(`temporal cluster "${name}": tls.enabled is required for TLS options`);
       }
+      const apiKey = cluster.getOptionalString('apiKey');
+      const oauthConfig = cluster.getOptionalConfig('oauth');
+      if (oauthConfig && apiKey !== undefined) {
+        throw new Error(`temporal cluster "${name}": oauth and apiKey are mutually exclusive`);
+      }
+      if (oauthConfig && !tls) {
+        throw new Error(`temporal cluster "${name}": tls.enabled is required for oauth`);
+      }
+      const oauth = oauthConfig
+        ? {
+            tokenUrl: oauthConfig.getString('tokenUrl'),
+            clientId: oauthConfig.getString('clientId'),
+            clientSecret: oauthConfig.getString('clientSecret'),
+          }
+        : undefined;
       return {
         name,
         address: cluster.getString('address'),
@@ -47,7 +69,8 @@ export function readTemporalConfig(config: Config): TemporalConfig {
         tls,
         tlsServerName,
         tlsCaData,
-        apiKey: cluster.getOptionalString('apiKey'),
+        apiKey,
+        oauth,
         uiBaseUrl: cluster.getOptionalString('uiBaseUrl'),
         streamPrefix: cluster.getOptionalString('streamPrefix') ?? 'stream/',
         workflowTypes: cluster.getOptionalStringArray('workflowTypes') ?? [

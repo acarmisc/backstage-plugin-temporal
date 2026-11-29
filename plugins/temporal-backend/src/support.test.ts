@@ -137,10 +137,49 @@ describe('readTemporalConfig', () => {
     expect(() => readTemporalConfig(config)).toThrow(/unique names/);
   });
 
-  it('passes TLS server name and PEM CA to the Temporal connection', async () => {
+  it('reads OAuth client credentials', () => {
+    const cluster = {
+      ...base.temporal.clusters[0],
+      tls: { enabled: true },
+      oauth: {
+        tokenUrl: 'https://keycloak.example.com/token',
+        clientId: 'backstage',
+        clientSecret: 'secret',
+      },
+    };
+    const config = readTemporalConfig(new ConfigReader({ temporal: { clusters: [cluster] } }));
+    expect(config.clusters[0].oauth).toEqual(cluster.oauth);
+  });
+
+  it('requires every OAuth field', () => {
+    const cluster = {
+      ...base.temporal.clusters[0],
+      tls: { enabled: true },
+      oauth: { tokenUrl: 'https://keycloak.example.com/token', clientId: 'backstage' },
+    };
+    expect(() => readTemporalConfig(new ConfigReader({ temporal: { clusters: [cluster] } })))
+      .toThrow(/clientSecret/);
+  });
+
+  it('rejects OAuth without TLS or together with an API key', () => {
+    const oauth = {
+      tokenUrl: 'https://keycloak.example.com/token',
+      clientId: 'backstage',
+      clientSecret: 'secret',
+    };
+    const withoutTls = { ...base.temporal.clusters[0], oauth };
+    expect(() => readTemporalConfig(new ConfigReader({ temporal: { clusters: [withoutTls] } })))
+      .toThrow(/tls.enabled is required for oauth/);
+    const withApiKey = { ...withoutTls, tls: { enabled: true }, apiKey: 'static' };
+    expect(() => readTemporalConfig(new ConfigReader({ temporal: { clusters: [withApiKey] } })))
+      .toThrow(/mutually exclusive/);
+  });
+
+  it('passes TLS server name, PEM CA and a static API key to the Temporal connection', async () => {
     const cluster = {
       ...base.temporal.clusters[0],
       tls: { enabled: true, serverName: 'temporal.example.com', caData: 'test PEM' },
+      apiKey: 'static-key',
     };
     const config = readTemporalConfig(new ConfigReader({ temporal: { clusters: [cluster] } }));
     const connect = jest.spyOn(Connection, 'connect').mockResolvedValue({
@@ -153,9 +192,56 @@ describe('readTemporalConfig', () => {
           serverNameOverride: 'temporal.example.com',
           serverRootCACertificate: Buffer.from('test PEM'),
         },
+        apiKey: 'static-key',
       }));
     } finally {
       connect.mockRestore();
+    }
+  });
+
+  it('uses a refreshed OAuth token on the cached Temporal connection', async () => {
+    jest.useFakeTimers();
+    const fetchMock = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ access_token: 'token-one', expires_in: 100 })),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ access_token: 'token-two', expires_in: 100 })),
+      );
+    const connect = jest.spyOn(Connection, 'connect').mockResolvedValue({
+      workflowService: { getSystemInfo: async () => ({}) },
+    } as never);
+    try {
+      const cluster = {
+        ...base.temporal.clusters[0],
+        tls: { enabled: true, serverName: 'temporal.example.com' },
+        oauth: {
+          tokenUrl: 'https://keycloak.example.com/token',
+          clientId: 'backstage',
+          clientSecret: 'secret',
+        },
+      };
+      const config = readTemporalConfig(new ConfigReader({ temporal: { clusters: [cluster] } }));
+      const service = new TemporalService({ config });
+      await service.health();
+      await service.health();
+      expect(connect).toHaveBeenCalledTimes(1);
+      const options = connect.mock.calls[0][0];
+      expect(options).toMatchObject({
+        tls: { serverNameOverride: 'temporal.example.com' },
+      });
+      const apiKey = options?.apiKey as () => string;
+      expect(apiKey()).toBe('token-one');
+
+      await jest.advanceTimersByTimeAsync(90_000);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(apiKey()).toBe('token-two');
+    } finally {
+      jest.clearAllTimers();
+      jest.useRealTimers();
+      connect.mockRestore();
+      fetchMock.mockRestore();
     }
   });
 

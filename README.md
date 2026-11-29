@@ -126,6 +126,11 @@ temporal:
         # serverName: temporal.example.com  # optional TLS SNI override
         # caData: ${TEMPORAL_CA_PEM}        # optional PEM-encoded root CA
       apiKey: ${TEMPORAL_API_KEY}  # Temporal Cloud; requires tls.enabled
+      # Alternative for a self-hosted Temporal Authorizer (use either apiKey or oauth):
+      # oauth:
+      #   tokenUrl: https://keycloak.example.com/realms/temporal/protocol/openid-connect/token
+      #   clientId: backstage-temporal
+      #   clientSecret: ${KEYCLOAK_CLIENT_SECRET}
       uiBaseUrl: https://temporal.example.com
       streamPrefix: 'stream/'      # workflow id prefix that identifies a stream
       workflowTypes: [StreamWorkflow]
@@ -135,8 +140,12 @@ temporal:
     maxTailLength: 2000
 ```
 
-When using custom TLS options, set `tls.enabled: true`. With default-deny
-NetworkPolicies, allow backend egress to the Temporal gRPC port (usually 7233).
+When using custom TLS options, set `tls.enabled: true`. Self-hosted OAuth bearer
+authentication also requires `tls.enabled: true`; `oauth` and `apiKey` are
+mutually exclusive. The backend obtains tokens with the OAuth2 client credentials
+grant, caches them with an expiry margin, and refreshes them on long-lived
+connections. With default-deny NetworkPolicies, allow backend egress to the
+Temporal gRPC port (usually 7233) and the OIDC token endpoint.
 The browser uses `uiBaseUrl` only for links to the Temporal UI; Temporal gRPC
 connections and credentials stay in the backend, so no Temporal CSP entry is needed.
 

@@ -20,8 +20,16 @@ export interface Config {
         /** PEM-encoded root CA certificate. */
         caData?: string;
       };
-      /** API key for Temporal Cloud. Requires TLS. @visibility secret */
+      /** API key for Temporal Cloud. Requires TLS. Mutually exclusive with oauth. @visibility secret */
       apiKey?: string;
+      /** OAuth2 client credentials for a self-hosted Temporal Authorizer. Requires TLS. */
+      oauth?: {
+        /** Token endpoint, e.g. Keycloak's protocol/openid-connect/token URL. */
+        tokenUrl: string;
+        clientId: string;
+        /** @visibility secret */
+        clientSecret: string;
+      };
       /** Base URL of the Temporal web UI, for "open in Temporal" links. */
       uiBaseUrl?: string;
       /** Workflow id prefix that identifies a stream. Default: "stream/" */
