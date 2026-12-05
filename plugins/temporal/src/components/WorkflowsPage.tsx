@@ -4,16 +4,9 @@
  */
 
 import { useEffect, useMemo, useState } from 'react';
-import {
-  Content,
-  Header,
-  Link,
-  Page,
-  Select,
-  Table,
-  type TableColumn,
-} from '@backstage/core-components';
-import { Button, Grid, TextField, Typography } from '@material-ui/core';
+import { Content, Header, Link, Page, Select } from '@backstage/core-components';
+import { Button, Grid, TextField } from '@material-ui/core';
+import { Cell, CellText } from '@backstage/ui';
 import type {
   ClusterSummary,
   RunStatus,
@@ -26,6 +19,8 @@ import { formatDuration } from './format';
 import { OwnerText, ownerOf, useStreamOwners } from './owners';
 import { RunStatusBadge } from './StatusBadge';
 import { schedulesLink, useUrlParams, withQuery, workflowLink } from './links';
+import { FilterBar } from './shared/FilterBar';
+import { DataTable } from './shared/DataTable';
 
 const STATUSES: RunStatus[] = [
   'RUNNING',
@@ -89,7 +84,9 @@ function startTimeFor(range: Range, customStart: string): string | undefined {
 
 const opts = (values: string[]) => values.map(v => ({ label: v, value: v }));
 
-/** Workflow browser: filters in a sidebar, a page of executions, token-based paging. */
+type Row = TemporalWorkflowSummary & { id: string };
+
+/** Workflow browser: filters via FilterBar, a page of executions, token-based paging. */
 export function WorkflowsPage() {
   const api = useTemporalApi();
   const initialParams = useUrlParams();
@@ -165,24 +162,12 @@ export function WorkflowsPage() {
     setView(v => ({ ...v, ...patch }));
     setPages([undefined]);
   };
-  const commitType = (value: string) => {
-    if (value !== view.workflowType) update({ workflowType: value });
-  };
 
-  const rows = list.data?.workflows ?? [];
-
-  // Suggestions for the type filter: every type seen so far, so narrowing to one
-  // type does not make the others disappear from the list.
-  const [seenTypes, setSeenTypes] = useState<string[]>([]);
-  useEffect(() => {
-    const found = (list.data?.workflows ?? []).map(w => w.workflowType);
-    if (found.length)
-      setSeenTypes(prev =>
-        found.every(t => prev.includes(t))
-          ? prev
-          : [...new Set([...prev, ...found])].sort(),
-      );
-  }, [list.data]);
+  const rawRows = list.data?.workflows ?? [];
+  const rows: Row[] = rawRows.map(w => ({
+    ...w,
+    id: `${w.workflowId}:${w.runId}`,
+  }));
 
   const uiBase = clusterInfo?.uiBaseUrl;
 
@@ -193,63 +178,137 @@ export function WorkflowsPage() {
       workflowId: w.workflowId,
       runId: w.runId,
     });
-  const columns: TableColumn<TemporalWorkflowSummary>[] = [
+
+  const columns = [
     {
-      title: 'Workflow ID',
-      field: 'workflowId',
-      render: w => <Link to={detailLink(w)}>{w.workflowId}</Link>,
-    },
-    {
-      title: 'Run ID',
-      field: 'runId',
-      render: w => <span title={w.runId}>{w.runId.slice(0, 8)}</span>,
-    },
-    {
-      title: 'Owner',
-      sorting: false,
-      render: w => <OwnerText owner={ownerOf(owners, w.workflowId)} />,
-    },
-    { title: 'Workflow Type', field: 'workflowType' },
-    { title: 'Task Queue', field: 'taskQueue' },
-    {
-      title: 'Status',
-      field: 'status',
-      render: w => <RunStatusBadge status={w.status} />,
-    },
-    {
-      title: 'Start Time',
-      field: 'startTime',
-      render: w => new Date(w.startTime).toLocaleString(),
-    },
-    {
-      title: 'Duration',
-      customSort: (a, b) =>
-        (a.durationSeconds ?? -1) - (b.durationSeconds ?? -1),
-      render: w => formatDuration(w.durationSeconds),
-    },
-    {
-      title: 'Actions',
-      sorting: false,
-      render: w => (
-        <span style={{ whiteSpace: 'nowrap' }}>
-          {uiBase && (
-            <>
-              <Link
-                to={`${uiBase}/namespaces/${
-                  w.namespace
-                }/workflows/${encodeURIComponent(w.workflowId)}/${
-                  w.runId
-                }/history`}
-              >
-                Open in Temporal UI
-              </Link>{' '}
-            </>
-          )}
-          <Link to={detailLink(w)}>Details</Link>
-        </span>
+      id: 'workflowId',
+      label: 'Workflow ID',
+      isRowHeader: true,
+      cell: (w: Row) => (
+        <Cell>
+          <Link to={detailLink(w)}>{w.workflowId}</Link>
+        </Cell>
       ),
     },
+    {
+      id: 'runId',
+      label: 'Run ID',
+      cell: (w: Row) => (
+        <CellText title={w.runId.slice(0, 8)} description={w.runId} />
+      ),
+    },
+    {
+      id: 'owner',
+      label: 'Owner',
+      cell: (w: Row) => (
+        <Cell>
+          <OwnerText owner={ownerOf(owners, w.workflowId)} />
+        </Cell>
+      ),
+    },
+    {
+      id: 'workflowType',
+      label: 'Workflow Type',
+      cell: (w: Row) => <CellText title={w.workflowType} />,
+    },
+    {
+      id: 'taskQueue',
+      label: 'Task Queue',
+      cell: (w: Row) => <CellText title={w.taskQueue} />,
+    },
+    {
+      id: 'status',
+      label: 'Status',
+      cell: (w: Row) => (
+        <Cell>
+          <RunStatusBadge status={w.status} />
+        </Cell>
+      ),
+    },
+    {
+      id: 'startTime',
+      label: 'Start Time',
+      cell: (w: Row) => (
+        <CellText title={new Date(w.startTime).toLocaleString()} />
+      ),
+    },
+    {
+      id: 'duration',
+      label: 'Duration',
+      cell: (w: Row) => <CellText title={formatDuration(w.durationSeconds)} />,
+    },
+    {
+      id: 'actions',
+      label: 'Actions',
+      cell: (w: Row) => (
+        <Cell>
+          <span style={{ whiteSpace: 'nowrap' }}>
+            {uiBase && (
+              <>
+                <Link
+                  to={`${uiBase}/namespaces/${
+                    w.namespace
+                  }/workflows/${encodeURIComponent(w.workflowId)}/${
+                    w.runId
+                  }/history`}
+                >
+                  Open in Temporal UI
+                </Link>{' '}
+              </>
+            )}
+            <Link to={detailLink(w)}>Details</Link>
+          </span>
+        </Cell>
+      ),
+    },
+  ] as const;
+
+  // FilterBar selects: status + start time, plus cluster/namespace when relevant
+  const selects = [
+    ...(clusters.data && clusters.data.length > 1
+      ? [
+          {
+            label: 'Cluster',
+            options: clusters.data.map(c => ({ id: c.name, label: c.name })),
+            value: cluster ? [cluster] : [],
+            onChange: (next: string[]) =>
+              update({ cluster: next[0], namespace: undefined }),
+          },
+        ]
+      : []),
+    ...(clusterInfo
+      ? [
+          {
+            label: 'Namespace',
+            options: clusterInfo.namespaces.map(n => ({
+              id: n,
+              label: n,
+            })),
+            value: namespace ? [namespace] : [],
+            onChange: (next: string[]) => update({ namespace: next[0] }),
+          },
+        ]
+      : []),
+    {
+      label: 'Status',
+      placeholder: 'All',
+      options: STATUSES.map(s => ({ id: s, label: s })),
+      value: view.status,
+      onChange: (next: string[]) => update({ status: next as RunStatus[] }),
+    },
+    {
+      label: 'Start time',
+      options: RANGE_KEYS.map(r => ({ id: r, label: RANGE_LABELS[r] })),
+      value: [view.range],
+      onChange: (next: string[]) => update({ range: next[0] as Range }),
+    },
   ];
+
+  const hasFilters =
+    Boolean(view.workflowType) ||
+    view.status.length > 0 ||
+    view.range !== 'any' ||
+    Boolean(view.customStart);
 
   return (
     <Page themeId="tool">
@@ -258,160 +317,88 @@ export function WorkflowsPage() {
         subtitle={cluster && namespace ? `${cluster} / ${namespace}` : ''}
       />
       <Content>
-        <Grid container spacing={3}>
-          <Grid item xs={12}>
-            <Grid container spacing={2} alignItems="flex-end">
-              {clusters.data && clusters.data.length > 1 && (
-                <Grid item xs={12} sm={6} md={2}>
-                  <Select
-                    label="Cluster"
-                    items={opts(clusters.data.map(c => c.name))}
-                    selected={cluster ?? ''}
-                    onChange={v =>
-                      update({ cluster: String(v), namespace: undefined })
-                    }
-                  />
-                </Grid>
-              )}
-              <Grid item xs={12} sm={6} md={2}>
-                <Select
-                  label="Namespace"
-                  disabled={!clusterInfo}
-                  items={opts(clusterInfo?.namespaces ?? [])}
-                  selected={namespace ?? ''}
-                  onChange={v => update({ namespace: String(v) })}
-                />
-              </Grid>
-              <Grid item xs={12} sm={6} md={2}>
-                <Select
-                  multiple
-                  label="Status"
-                  placeholder="All"
-                  items={opts(STATUSES)}
-                  selected={view.status}
-                  onChange={v => update({ status: v as RunStatus[] })}
-                />
-              </Grid>
-              <Grid item xs={12} sm={6} md={3}>
-                {/* Label above, like the neighbouring Selects, so the fields line up. */}
-                <Typography
-                  component="label"
-                  htmlFor="workflow-type-filter"
-                  style={{
-                    display: 'block',
-                    fontWeight: 'bold',
-                    marginBottom: 4,
-                  }}
-                >
-                  Workflow type
-                </Typography>
-                <TextField
-                  fullWidth
-                  id="workflow-type-filter"
-                  variant="outlined"
-                  size="small"
-                  defaultValue={view.workflowType}
-                  inputProps={{
-                    list: 'workflow-type-suggestions',
-                    'aria-label': 'Workflow type',
-                  }}
-                  onBlur={e => commitType(e.target.value.trim())}
-                  onKeyDown={e => {
-                    if (e.key === 'Enter')
-                      commitType((e.target as HTMLInputElement).value.trim());
-                  }}
-                />
-                <datalist id="workflow-type-suggestions">
-                  {seenTypes.map(t => (
-                    <option key={t} value={t} />
-                  ))}
-                </datalist>
-              </Grid>
-              <Grid item xs={12} sm={6} md={2}>
-                <Select
-                  label="Start time"
-                  items={RANGE_KEYS.map(r => ({
-                    label: RANGE_LABELS[r],
-                    value: r,
-                  }))}
-                  selected={view.range}
-                  onChange={v => update({ range: v as Range })}
-                />
-              </Grid>
-              {view.range === 'custom' && (
-                <Grid item xs={12} sm={6} md={3}>
-                  <TextField
-                    fullWidth
-                    type="datetime-local"
-                    variant="outlined"
-                    size="small"
-                    inputProps={{ 'aria-label': 'Start time from' }}
-                    value={view.customStart}
-                    onChange={e => update({ customStart: e.target.value })}
-                  />
-                </Grid>
-              )}
-              <Grid item style={{ marginLeft: 'auto' }}>
-                <Link to={schedulesLink({ cluster, namespace })}>
-                  Schedules
-                </Link>
-              </Grid>
+        <FilterBar
+          search={view.workflowType}
+          onSearch={v => update({ workflowType: v })}
+          searchPlaceholder="Workflow type"
+          selects={selects}
+          onClear={
+            hasFilters
+              ? () =>
+                  update({
+                    status: [],
+                    workflowType: '',
+                    range: 'any',
+                    customStart: '',
+                  })
+              : undefined
+          }
+          resultCount={rows.length}
+          resultLabel="workflows"
+        />
+        {view.range === 'custom' && (
+          <Grid container spacing={2} style={{ marginBottom: 16 }}>
+            <Grid item xs={12} sm={6} md={3}>
+              <TextField
+                fullWidth
+                type="datetime-local"
+                variant="outlined"
+                size="small"
+                inputProps={{ 'aria-label': 'Start time from' }}
+                value={view.customStart}
+                onChange={e => update({ customStart: e.target.value })}
+              />
             </Grid>
           </Grid>
+        )}
+        <Grid container justifyContent="flex-end" style={{ marginBottom: 8 }}>
+          <Grid item>
+            <Link to={schedulesLink({ cluster, namespace })}>Schedules</Link>
+          </Grid>
+        </Grid>
 
-          <Grid item xs={12}>
-            {clusters.error && <p role="alert">{clusters.error}</p>}
-            {list.error && (
-              <p role="alert">Could not load workflows: {list.error}</p>
-            )}
-            <Table<TemporalWorkflowSummary>
-              title="Workflows"
-              isLoading={list.loading && !list.data}
-              options={{ paging: false, search: false, padding: 'dense' }}
-              columns={columns}
-              data={rows}
-              emptyContent={
-                <Typography style={{ padding: 16 }}>
-                  No workflows match these filters.
-                </Typography>
-              }
-            />
-            <Grid
-              container
-              spacing={2}
-              alignItems="center"
-              style={{ marginTop: 8 }}
+        {clusters.error && <p role="alert">{clusters.error}</p>}
+        {list.error && (
+          <p role="alert">Could not load workflows: {list.error}</p>
+        )}
+        <DataTable
+          columns={columns as any}
+          data={rows}
+          emptyMessage="No workflows match these filters."
+          pageSize={view.pageSize}
+        />
+        <Grid
+          container
+          spacing={2}
+          alignItems="center"
+          style={{ marginTop: 8 }}
+        >
+          <Grid item>
+            <Button
+              variant="outlined"
+              disabled={pages.length === 1}
+              onClick={() => setPages(p => p.slice(0, -1))}
             >
-              <Grid item>
-                <Button
-                  variant="outlined"
-                  disabled={pages.length === 1}
-                  onClick={() => setPages(p => p.slice(0, -1))}
-                >
-                  Previous
-                </Button>
-              </Grid>
-              <Grid item>Page {pages.length}</Grid>
-              <Grid item>
-                <Button
-                  variant="outlined"
-                  disabled={!list.data?.nextPageToken}
-                  onClick={() =>
-                    setPages(p => [...p, list.data?.nextPageToken])
-                  }
-                >
-                  Next
-                </Button>
-              </Grid>
-              <Grid item style={{ minWidth: 140 }}>
-                <Select
-                  label="Page size"
-                  items={opts(PAGE_SIZES.map(String))}
-                  selected={String(view.pageSize)}
-                  onChange={v => update({ pageSize: Number(v) })}
-                />
-              </Grid>
-            </Grid>
+              Previous
+            </Button>
+          </Grid>
+          <Grid item>Page {pages.length}</Grid>
+          <Grid item>
+            <Button
+              variant="outlined"
+              disabled={!list.data?.nextPageToken}
+              onClick={() => setPages(p => [...p, list.data?.nextPageToken])}
+            >
+              Next
+            </Button>
+          </Grid>
+          <Grid item style={{ minWidth: 140 }}>
+            <Select
+              label="Page size"
+              items={opts(PAGE_SIZES.map(String))}
+              selected={String(view.pageSize)}
+              onChange={v => update({ pageSize: Number(v) })}
+            />
           </Grid>
         </Grid>
       </Content>
