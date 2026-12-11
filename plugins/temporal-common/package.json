@@ -1,6 +1,6 @@
 {
   "name": "@acarmisc/backstage-plugin-temporal-common",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "Shared types, workflow graph model and YAML parsers for the Temporal Backstage plugin",
   "license": "Apache-2.0",
   "main": "src/index.ts",
@@ -28,12 +28,12 @@
     "js-yaml": "^4.1.0"
   },
   "devDependencies": {
-    "@backstage/cli": "^0.36.7",
-    "@backstage/plugin-permission-common": "^0.9.12",
+    "@backstage/cli": "^0.36.8",
+    "@backstage/plugin-permission-common": "^0.9.13",
     "@types/js-yaml": "^4.0.9"
   },
   "peerDependencies": {
-    "@backstage/plugin-permission-common": "^0.9.12"
+    "@backstage/plugin-permission-common": "^0.9.13"
   },
   "repository": {
     "type": "git",

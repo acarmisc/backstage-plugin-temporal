@@ -5,7 +5,7 @@
   "description": "Backstage plugins for Temporal: stream monitoring and workflow diagrams",
   "license": "Apache-2.0",
   "engines": {
-    "node": "22 || 24"
+    "node": "^24.15.0 || ^26.13.0"
   },
   "scripts": {
     "start": "backstage-cli repo start",
@@ -22,15 +22,15 @@
     "plugins/*"
   ],
   "devDependencies": {
-    "@backstage/cli": "^0.36.7",
-    "@backstage/cli-defaults": "^0.1.7",
+    "@backstage/cli": "^0.36.8",
+    "@backstage/cli-defaults": "^0.1.8",
     "@changesets/cli": "^2.29.0",
     "@jest/environment-jsdom-abstract": "^30.5.0",
     "@types/jest": "^30.0.0",
     "jest": "^30.5.0",
     "jsdom": "^27.1.0",
     "prettier": "^2.3.2",
-    "typescript": "~5.8.0"
+    "typescript": "~5.9.3"
   },
   "resolutions": {
     "@types/react": "^18",
