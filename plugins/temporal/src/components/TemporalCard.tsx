@@ -19,7 +19,10 @@ export function TemporalCard() {
         <p style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
           <strong>{entity.stream}</strong>
           {entity.summary?.lastRun ? <RunStatusBadge status={entity.summary.lastRun.status} /> : <span>no runs</span>}
-          <FreshnessBadge lastSuccessAt={entity.summary?.lastSuccess?.startTime} />
+          <FreshnessBadge
+            lastSuccessAt={entity.summary?.lastSuccess?.startTime}
+            intervalSeconds={entity.summary?.schedule?.intervalSeconds}
+          />
           <a href={streamLink({ cluster: entity.cluster!, namespace: entity.namespace!, name: entity.stream })}>Open</a>
         </p>
       )}

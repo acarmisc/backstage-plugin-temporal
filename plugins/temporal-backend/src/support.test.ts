@@ -50,6 +50,42 @@ describe('createRedactor', () => {
       nested: [{ auth: '[REDACTED]' }, 42, null],
     });
   });
+
+  it('keeps harmless keys that only contain a secret word', () => {
+    const value = {
+      input_tokens: 1200,
+      inputTokens: 80,
+      max_tokens: 4096,
+      stream_tokens: true,
+      author: 'someone',
+      keyword: 'billing',
+      tokenizer: 'bpe',
+      keyboard: 'it',
+    };
+    expect(redactor.deep(value)).toEqual(value);
+    expect(redactor.params(value)).toEqual(value);
+  });
+
+  it('masks secret keys, whatever the naming style', () => {
+    const secrets = [
+      'token', 'accessToken', 'access_token', 'api_key', 'apiKey', 'API-KEY', 'secret',
+      'clientSecret', 'password', 'passwd', 'credential', 'credentials', 'auth', 'authorization',
+      'privateKey', 'access_key_id', 'apikey', 'accesstoken', 'authtoken', 'secretkey',
+      'oauth', 'cookie', 'accessKeyId', 'password1', 'apikey2', 'API_KEY1', 'passwordhash',
+      'DBPASSWORD_OLD', 'authheader', 'tokenvalue', 'keyfile', 'privatekeypem', 'author_token',
+      'authorisation',
+    ];
+    for (const key of secrets) {
+      expect(redactor.deep({ [key]: 'value' })).toEqual({ [key]: '[REDACTED]' });
+      expect(redactor.params({ [key]: 'value' })).toEqual({ [key]: '[REDACTED]' });
+    }
+  });
+
+  it('masks tokens unless it is a count', () => {
+    expect(redactor.deep({ tokens: 'abc', tokenList: 'x', secret_tokens: 5, nested: { tokens: ['a'] } }))
+      .toEqual({ tokens: '[REDACTED]', tokenList: '[REDACTED]', secret_tokens: '[REDACTED]', nested: { tokens: '[REDACTED]' } });
+    expect(redactor.deep({ tokens: { total: 1 } })).toEqual({ tokens: '[REDACTED]' });
+  });
 });
 
 describe('TtlCache', () => {
@@ -77,6 +113,16 @@ describe('TtlCache', () => {
     const load = jest.fn(async () => 'ok');
     await expect(cache.getOrLoad('k', load)).resolves.toBe('ok');
     expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops expired entries when it stores a new one', async () => {
+    let now = 0;
+    const cache = new TtlCache(1000, () => now);
+    await cache.getOrLoad('run-1', async () => 'a');
+    await cache.getOrLoad('run-2', async () => 'b');
+    now = 1500;
+    await cache.getOrLoad('run-3', async () => 'c');
+    expect((cache as unknown as { entries: Map<string, unknown> }).entries.size).toBe(1);
   });
 });
 

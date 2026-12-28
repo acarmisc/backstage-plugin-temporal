@@ -3,11 +3,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useMemo } from 'react';
+import { useAppSearchParams } from '@backstage/frontend-plugin-api';
 
-/** Page links carry their state in the query string, so they can be shared. */
+/**
+ * Page links carry their state in the query string, so they can be shared.
+ * Follows in-app navigation: a link to another workflow changes the result.
+ */
 export function useUrlParams(): URLSearchParams {
-  return useMemo(() => new URLSearchParams(window.location.search), []);
+  const [params] = useAppSearchParams();
+  return params;
 }
 
 /** `path?query`, leaving out undefined values. */

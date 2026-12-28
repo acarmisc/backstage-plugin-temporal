@@ -7,10 +7,16 @@ export type Freshness = 'fresh' | 'stale' | 'old' | 'never';
 
 /**
  * Age of the last successful run, in hours, against two thresholds.
- * Defaults are placeholders: the thresholds are an open decision (PLAN.md §11.4)
- * and will be configurable per stream.
+ * Used for streams without a known schedule; scheduled ones use `thresholdsFor`.
  */
 export const DEFAULT_FRESHNESS = { warnHours: 24, failHours: 48 };
+
+/** Thresholds from the schedule: late after 1.5 intervals, old after 2.5, never under 2 hours. */
+export function thresholdsFor(intervalSeconds: number | undefined) {
+  if (!intervalSeconds) return DEFAULT_FRESHNESS;
+  const hours = intervalSeconds / 3600;
+  return { warnHours: Math.max(2, hours * 1.5), failHours: Math.max(4, hours * 2.5) };
+}
 
 export function freshnessOf(
   lastSuccessAt: string | undefined,

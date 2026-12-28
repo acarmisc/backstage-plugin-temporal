@@ -3,14 +3,25 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { TemporalHistoryEvent } from '@acarmisc/backstage-plugin-temporal-common';
+import type { PendingActivitySummary, TemporalHistoryEvent } from '@acarmisc/backstage-plugin-temporal-common';
 import { buildHistoryGraph } from './historyGraph';
 
-const ev = (eventId: number, eventType: string, attributes: Record<string, unknown> = {}): TemporalHistoryEvent => ({
+const ev = (
+  eventId: number,
+  eventType: string,
+  attributes: Record<string, unknown> = {},
+  summary?: string,
+): TemporalHistoryEvent => ({
   eventId,
   eventTime: '2026-01-01T00:00:00Z',
   eventType,
   attributes,
+  summary,
+});
+const pendingOf = (activityId: string, state: PendingActivitySummary['state'], attempt = 1): PendingActivitySummary => ({
+  activityId,
+  state,
+  attempt,
 });
 
 describe('buildHistoryGraph', () => {
@@ -60,5 +71,60 @@ describe('buildHistoryGraph', () => {
 
   it('has no nodes for a history without activities, children or timers', () => {
     expect(buildHistoryGraph([ev(1, 'WorkflowExecutionStarted')]).graph.nodes).toEqual([]);
+  });
+
+  it('labels activities and timers with their summary, and the activity type as the detail', () => {
+    const { graph } = buildHistoryGraph([
+      ev(5, 'ActivityTaskScheduled', { activityId: '1', activityType: { name: 'review' } }, 'Review MR !42'),
+      ev(9, 'TimerStarted', { timerId: 't' }, 'Attendi 5 min'),
+      ev(11, 'ActivityTaskScheduled', { activityId: '2', activityType: { name: 'fetch' } }),
+    ]);
+    expect(graph.nodes.map(n => [n.label, n.detail])).toEqual([
+      ['Review MR !42', 'review'],
+      ['Attendi 5 min', 't'],
+      ['fetch', '#2'],
+    ]);
+  });
+
+  describe('work in flight', () => {
+    const scheduled = ev(5, 'ActivityTaskScheduled', { activityId: '1', activityType: { name: 'run' } });
+
+    it('is running when the backend reports it started', () => {
+      const { states } = buildHistoryGraph([scheduled], [pendingOf('1', 'started')], 'RUNNING');
+      expect(states['activity-1']).toBe('running');
+    });
+
+    it('is pending while it waits for a worker', () => {
+      const { states } = buildHistoryGraph([scheduled], [pendingOf('1', 'scheduled')], 'RUNNING');
+      expect(states['activity-1']).toBe('pending');
+    });
+
+    it('is retrying from the second attempt, also while it waits for the backoff', () => {
+      const started = buildHistoryGraph([scheduled], [pendingOf('1', 'started', 2)], 'RUNNING');
+      const backoff = buildHistoryGraph([scheduled], [pendingOf('1', 'scheduled', 3)], 'RUNNING');
+      expect(started.states['activity-1']).toBe('retrying');
+      expect(backoff.states['activity-1']).toBe('retrying');
+    });
+
+    it('stays pending without pending information, as before the backend sent it', () => {
+      expect(buildHistoryGraph([scheduled]).states['activity-1']).toBe('pending');
+    });
+
+    it('is cancelled in a run that has closed, but keeps the outcome of work that finished', () => {
+      const events = [
+        scheduled,
+        ev(6, 'ActivityTaskCompleted', { scheduledEventId: 5 }),
+        ev(7, 'ActivityTaskScheduled', { activityId: '2', activityType: { name: 'publish' } }),
+        ev(8, 'TimerStarted', { timerId: 't' }),
+      ];
+      const { states } = buildHistoryGraph(events, [], 'TERMINATED');
+      expect(states).toEqual({ 'activity-1': 'ok', 'activity-2': 'cancelled', 'timer-8': 'cancelled' });
+    });
+
+    it('keeps a timer running while the run is open, and fired timers are ok', () => {
+      const events = [ev(8, 'TimerStarted', { timerId: 't' }), ev(9, 'TimerFired', { startedEventId: 8 })];
+      expect(buildHistoryGraph(events, [], 'RUNNING').states).toEqual({ 'timer-8': 'ok' });
+      expect(buildHistoryGraph([events[0]], [], 'RUNNING').states).toEqual({ 'timer-8': 'running' });
+    });
   });
 });

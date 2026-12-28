@@ -39,12 +39,9 @@ const detail: ScheduleDetail = {
 
 it('shows policy, five upcoming runs and links recent actions to the workflow', async () => {
   get.mockResolvedValue(detail);
-  window.history.replaceState(
-    null,
-    '',
-    '/temporal/schedule?cluster=temporal&namespace=default&scheduleId=nightly-sync',
-  );
-  await renderInTestApp(<SchedulePage />);
+  await renderInTestApp(<SchedulePage />, {
+    routeEntries: ['/temporal/schedule?cluster=temporal&namespace=default&scheduleId=nightly-sync'],
+  });
 
   expect(await screen.findByText('SKIP')).toBeInTheDocument();
   expect(get).toHaveBeenCalledWith('/schedules/nightly-sync', {

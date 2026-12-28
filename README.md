@@ -32,17 +32,22 @@ other server/client combinations have not been validated here.
 ## What you get
 
 - **Streams page** (`/temporal`): streams of a namespace, schedule, last run,
-  freshness of the last success, recent statuses.
+  freshness of the last success (judged against the stream's own schedule),
+  recent statuses.
 - **Stream page** (`/temporal/stream`): recent runs of a stream, and the selected
   run in detail: the definition with each stage's state, output and errors.
 - **Workflows page** (`/temporal/workflows`): every workflow of an allowed
   namespace, filtered by status, workflow type and start time, with paging.
   Sorting by start time or duration applies to the loaded page only.
-- **Workflow page** (`/temporal/workflow`): one execution: metadata, a diagram
-  of its activities and timers from its history (colours show completed,
-  running, pending, failed and cancelled steps), the failure message, input and
-  result in a JSON viewer, the expandable event history and, for scheduled runs,
-  the schedule's spec and next runs. Input, result, memo and history payloads
+- **Workflow page** (`/temporal/workflow`): one execution: its summary and
+  details (Markdown set by the workflow), metadata, the failure message, input
+  and result in a JSON viewer, the expandable event history with each step's
+  summary and, for scheduled runs, the schedule's spec and next runs. The steps
+  are shown in two tabs: a diagram (colours show completed, running, retrying,
+  pending, failed and cancelled steps; repeated polls fold into one node with
+  their count and failures) and a timeline (one line per step, bars on a shared
+  time axis, queue wait and retries). A running workflow refreshes every ten
+  seconds while its tab is visible. Input, result, memo and history payloads
   need `temporal.run.read`; sensitive keys are masked.
 - **Schedules page** (`/temporal/schedules`): the namespace's Temporal Schedules
   as cards, active or paused, with cadence, next runs and last run. Filterable
@@ -140,6 +145,12 @@ temporal:
     maxTailLength: 2000
 ```
 
+Redaction masks secrets in task output, payloads and parameters. Any key containing a
+secret word (`token`, `secret`, `password`, `key`, `credential`, `auth`, `cookie`...) is
+masked, except known harmless words (`author`, `keyword`, `keyboard`, `tokenizer`) and
+numeric counts such as `input_tokens: 1200`. Secret-looking strings are masked by
+`redaction.patterns`.
+
 When using custom TLS options, set `tls.enabled: true`. Self-hosted OAuth bearer
 authentication also requires `tls.enabled: true`; `oauth` and `apiKey` are
 mutually exclusive. The backend obtains tokens with the OAuth2 client credentials
@@ -152,8 +163,10 @@ connections and credentials stay in the backend, so no Temporal CSP entry is nee
 Permissions (permission framework):
 
 - `temporal.read`: list streams and runs, read definitions and health.
-- `temporal.run.read`: see task output and run parameters. Without it the run
-  detail shows stages and states but no output.
+- `temporal.run.read`: see task output, run parameters, workflow input and result,
+  static summary and details, activity summaries and live details. Without it the
+  run detail shows stages and states but no output, and the live details route
+  returns `{}` without asking the worker.
 
 The backend registers `temporalPermissions` with Backstage. With RBAC enabled,
 explicitly grant `temporal.read`; otherwise users see 403s.
@@ -195,7 +208,10 @@ spec:
 
 The stream name is the part after `streamPrefix`: with `stream/`, manual workflow
 IDs can be `stream/crm-jira/20261114T102908` and scheduled action IDs can be
-`stream/crm-jira-2026-11-15T03:00:00Z`. The tab and card require the stream
+`stream/crm-jira-2026-11-15T03:00:00Z`. Schedules can be named `stream/<name>` or
+`stream-<name>` (kbflow's form); both join the stream. A schedule's interval is the
+longest gap between its upcoming runs, or a plain hourly, daily or weekly spec when
+Temporal returns fewer than two. The tab and card require the stream
 annotation; use the URL reader allow-list for the definition URL.
 
 Definitions from a repository are read through Backstage's `UrlReader`, so only

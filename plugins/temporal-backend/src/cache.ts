@@ -21,6 +21,11 @@ export class TtlCache {
     if (existing && existing.expiresAt > this.now()) {
       return existing.value as Promise<T>;
     }
+    // Storing a new entry: drop the expired ones, so per-run keys do not pile up.
+    const now = this.now();
+    for (const [name, entry] of this.entries) {
+      if (entry.expiresAt <= now) this.entries.delete(name);
+    }
     const value = load();
     // Cache the promise right away so concurrent callers share one load, and
     // evict it on failure so a failed load is retried on the next call.

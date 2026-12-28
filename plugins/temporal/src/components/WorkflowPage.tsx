@@ -3,26 +3,31 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { Fragment, useMemo, type ReactNode } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Content, Header, InfoCard, Link, Page, Table, type TableColumn } from '@backstage/core-components';
 import { Accordion, AccordionDetails, AccordionSummary, Card, CardContent, Grid, Typography } from '@material-ui/core';
 import ExpandMoreIcon from '@material-ui/icons/ExpandMore';
 import type {
+  PendingActivitySummary,
   ScheduleDetail,
   TemporalHistoryEvent,
   WorkflowExecutionDetail,
   WorkflowHistoryResponse,
+  WorkflowLiveDetails,
 } from '@acarmisc/backstage-plugin-temporal-common';
 import { useTemporalApi } from '../api';
 import { useLoad } from '../hooks';
-import { buildHistoryGraph } from './historyGraph';
 import { formatDuration } from './format';
 import { JsonViewer } from './JsonViewer';
 import { RunStatusBadge } from './StatusBadge';
 import { OwnerText, ownerOf, useStreamOwners } from './owners';
-import { useIsDark } from './useIsDark';
 import { scheduleLink, useUrlParams, workflowLink, workflowsLink } from './links';
-import { WorkflowDiagram } from './WorkflowDiagram';
+import { WorkflowFlow } from './WorkflowFlow';
+import { WorkflowNotes } from './WorkflowNotes';
+
+/** A running workflow is re-read this often. Each read brings the whole history. */
+export const LIVE_INTERVAL_MS = 10_000;
+const NO_PENDING: PendingActivitySummary[] = [];
 
 type ScheduleAction = ScheduleDetail['recentActions'][number];
 const NOT_AVAILABLE = 'Not available (requires temporal.run.read)';
@@ -130,28 +135,97 @@ function ScheduleCards({ schedule, cluster, namespace }: { schedule: ScheduleDet
   );
 }
 
-/** One workflow execution: metadata, diagram and inputs, event history, and the schedule that started it. */
+/**
+ * Keeps the previous events while a poll brings nothing new. History is append-only, so the
+ * same count and last id mean the same list, and the event table keeps its expanded rows.
+ */
+function useStableEvents(events: TemporalHistoryEvent[] | undefined): TemporalHistoryEvent[] {
+  const count = events?.length ?? 0;
+  const last = events?.[count - 1]?.eventId;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  return useMemo(() => events ?? [], [count, last]);
+}
+
+/**
+ * One workflow execution: metadata, the diagram or timeline of its steps, inputs, event
+ * history, and the schedule that started it. The link selects the execution; changing it
+ * remounts the view, so the data of the previous execution is never shown.
+ */
 export function WorkflowPage() {
-  const api = useTemporalApi();
-  const dark = useIsDark();
-  const owners = useStreamOwners();
   const params = useUrlParams();
   const cluster = params.get('cluster') ?? '';
   const namespace = params.get('namespace') ?? '';
   const workflowId = params.get('workflowId') ?? '';
   const runId = params.get('runId') ?? '';
+  return (
+    <WorkflowView
+      key={[cluster, namespace, workflowId, runId].join('/')}
+      cluster={cluster}
+      namespace={namespace}
+      workflowId={workflowId}
+      runId={runId}
+    />
+  );
+}
+
+function WorkflowView({
+  cluster,
+  namespace,
+  workflowId,
+  runId,
+}: {
+  cluster: string;
+  namespace: string;
+  workflowId: string;
+  runId: string;
+}) {
+  const api = useTemporalApi();
+  const owners = useStreamOwners();
   const ready = Boolean(cluster && namespace && workflowId && runId);
   const path = `/workflows/${namespace}/${encodeURIComponent(workflowId)}/${runId}`;
+  // Set from the status, one render later, as RunDetail does: the hooks below need it as an argument.
+  const [live, setLive] = useState<number>();
 
   const detail = useLoad(
     () => (ready ? api.get<WorkflowExecutionDetail>(path, { cluster }) : undefined),
     [api, ready, path, cluster],
+    live,
   );
+  const d = detail.data;
+  const running = d?.status === 'RUNNING';
+  useEffect(() => {
+    setLive(running ? LIVE_INTERVAL_MS : undefined);
+  }, [running]);
+
   const history = useLoad(
     () => (ready ? api.get<WorkflowHistoryResponse>(`${path}/history`, { cluster }) : undefined),
     [api, ready, path, cluster],
+    live,
   );
-  const scheduledBy = detail.data?.scheduledBy;
+  // Read once for every run, and again at each refresh while it runs. It can take seconds and
+  // is optional: it never holds up the rest of the page, and a failure hides only its card.
+  const notes = useLoad(
+    () => (ready ? api.get<WorkflowLiveDetails>(`${path}/live-details`, { cluster }) : undefined),
+    [api, ready, path, cluster],
+    live,
+  );
+  const currentDetails = notes.error ? undefined : notes.data?.currentDetails;
+
+  // The last steps and the outcome arrive with the close: read the history and the notes once more.
+  const wasRunning = useRef(false);
+  const { reload: reloadHistory } = history;
+  const { reload: reloadNotes } = notes;
+  useEffect(() => {
+    if (running) {
+      wasRunning.current = true;
+    } else if (wasRunning.current) {
+      wasRunning.current = false;
+      reloadHistory();
+      reloadNotes();
+    }
+  }, [running, reloadHistory, reloadNotes]);
+
+  const scheduledBy = d?.scheduledBy;
   const schedule = useLoad(
     () =>
       scheduledBy
@@ -160,27 +234,16 @@ export function WorkflowPage() {
     [api, scheduledBy, cluster, namespace],
   );
 
-  const events = useMemo(() => history.data?.events ?? [], [history.data]);
-  const built = useMemo(() => buildHistoryGraph(events), [events]);
-  const d = detail.data;
-
-  let diagram: ReactNode;
-  if (!history.data) {
-    diagram = <p>{history.error ? `Could not load history: ${history.error}` : 'Loading history…'}</p>;
-  } else if (built.graph.nodes.length === 0) {
-    diagram = <p>No activities in this execution</p>;
-  } else {
-    diagram = (
-      <div style={{ height: 360 }}>
-        <WorkflowDiagram graph={built.graph} states={built.states} dark={dark} />
-      </div>
-    );
-  }
+  const events = useStableEvents(history.data?.events);
+  const pending = history.data?.pendingActivities ?? NO_PENDING;
+  // The table keeps a row expanded across refreshes only when the row has an `id`.
+  const eventRows = useMemo(() => events.map(e => ({ ...e, id: e.eventId })), [events]);
 
   const eventColumns: TableColumn<TemporalHistoryEvent>[] = [
     { title: 'Event ID', field: 'eventId', width: '120px' },
     { title: 'Time', render: e => when(e.eventTime) },
     { title: 'Type', field: 'eventType' },
+    { title: 'Summary', render: e => e.summary ?? '—' },
   ];
 
   let scheduleSection: ReactNode;
@@ -234,9 +297,23 @@ export function WorkflowPage() {
       <Content>
         {!ready && <p role="alert">This page needs cluster, namespace, workflowId and runId in the link.</p>}
         {detail.error && <p role="alert">Could not load workflow: {detail.error}</p>}
+        {ready && !d && !detail.error && <p>Loading workflow…</p>}
 
         {d && (
           <Grid container spacing={3}>
+            {d.staticSummary && (
+              <Grid item xs={12}>
+                <Typography variant="subtitle1" component="p">
+                  {d.staticSummary}
+                </Typography>
+              </Grid>
+            )}
+            {(d.staticDetails || currentDetails) && (
+              <Grid item xs={12}>
+                <WorkflowNotes details={d.staticDetails} current={currentDetails} running={running} />
+              </Grid>
+            )}
+
             <Grid item xs={12}>
               <Kpis
                 items={[
@@ -258,13 +335,17 @@ export function WorkflowPage() {
               )}
             </Grid>
 
-            <Grid item xs={12} md={6}>
-              <InfoCard title="Workflow diagram">
-                {diagram}
-                {d.failure && <p style={{ color: '#dc2626' }}>Failure: {d.failure}</p>}
-              </InfoCard>
+            <Grid item xs={12}>
+              <WorkflowFlow
+                events={events}
+                pending={pending}
+                runStatus={d.status}
+                loaded={Boolean(history.data)}
+                error={history.error}
+              />
+              {d.failure && <p style={{ color: '#dc2626' }}>Failure: {d.failure}</p>}
             </Grid>
-            <Grid item xs={12} md={6}>
+            <Grid item xs={12}>
               <Payload label="Input" value={d.input} missing={NOT_AVAILABLE} />
               <Payload label="Output" value={d.result} missing={d.status === 'RUNNING' ? 'Still running' : NOT_AVAILABLE} />
             </Grid>
@@ -277,7 +358,7 @@ export function WorkflowPage() {
                 isLoading={!history.data && !history.error}
                 options={{ search: false, padding: 'dense', pageSize: 25, pageSizeOptions: [25, 50, 100] }}
                 columns={eventColumns}
-                data={events}
+                data={eventRows}
                 detailPanel={({ rowData }) => (
                   <div style={{ padding: 16 }}>
                     {Object.keys(rowData.attributes).length > 0 ? (

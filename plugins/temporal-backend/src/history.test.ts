@@ -127,6 +127,53 @@ describe('deriveStages', () => {
     expect(stateOf(result, 'clone')?.state).toBe('ok');
   });
 
+  it('shows an activity cut short by a closed run as cancelled, and a stage never started as pending', () => {
+    for (const workflowStatus of ['TERMINATED', 'CANCELED', 'TIMED_OUT', 'FAILED', 'CONTINUED_AS_NEW'] as const) {
+      const result = deriveStages({
+        stages: ['fetch', 'publish'],
+        workflowStatus,
+        history: [scheduled(5, '5', 'fetch'), started(6, 5)],
+      });
+      expect(stateOf(result, 'fetch')?.state).toBe('cancelled');
+      expect(stateOf(result, 'publish')?.state).toBe('pending');
+    }
+  });
+
+  it('never shows an unfinished activity of a terminated run as running', () => {
+    const result = deriveStages({
+      stages: ['a'],
+      workflowStatus: 'TERMINATED',
+      history: [scheduled(5, '5', 'a')],
+    });
+    expect(stateOf(result, 'a')?.state).toBe('cancelled');
+  });
+
+  it('shows an ActivityTaskCanceled event as cancelled while the run is open', () => {
+    const result = deriveStages({
+      stages: ['fetch'],
+      workflowStatus: 'RUNNING',
+      history: [
+        scheduled(5, '5', 'fetch'),
+        started(6, 5),
+        { eventId: 7, activityTaskCanceledEventAttributes: { scheduledEventId: 5 } },
+      ],
+    });
+    expect(stateOf(result, 'fetch')?.state).toBe('cancelled');
+  });
+
+  it('does not show a result that reports status failed as ok', () => {
+    const result = deriveStages({
+      stages: ['publish'],
+      workflowStatus: 'COMPLETED',
+      history: [
+        scheduled(5, '5', 'publish'),
+        started(6, 5),
+        completed(7, 5, { stage: 'publish', status: 'failed', exit: 1, seconds: 4, tail: 'boom' }),
+      ],
+    });
+    expect(stateOf(result, 'publish')).toMatchObject({ state: 'failed', exit: 1, tail: 'boom' });
+  });
+
   it('reads Temporal event ids given as Long-like objects', () => {
     const longLike = { toString: () => '5' };
     const result = deriveStages({
@@ -179,5 +226,19 @@ describe('toHistoryEvent', () => {
 
   it('maps the cancelled spelling of the SDK status to CANCELED', () => {
     expect(workflowStatusOf('CANCELLED')).toBe('CANCELED');
+  });
+});
+
+describe('toHistoryEvent summary', () => {
+  it('reads the activity summary from user metadata only with payloads', () => {
+    const event = {
+      eventId: 5,
+      eventTime: { seconds: 1, nanos: 0 },
+      userMetadata: { summary: { data: Buffer.from('"Valuta la MR"') } },
+      activityTaskScheduledEventAttributes: { activityId: '1' },
+    };
+    expect(toHistoryEvent(event, true).summary).toBe('Valuta la MR');
+    expect(toHistoryEvent(event, false).summary).toBeUndefined();
+    expect(toHistoryEvent({ ...event, userMetadata: undefined }, true).summary).toBeUndefined();
   });
 });
