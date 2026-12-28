@@ -56,7 +56,10 @@ export function useLoad<T>(
 
   useEffect(() => {
     if (!intervalMs) return undefined;
-    const id = setInterval(() => setTick(t => t + 1), intervalMs);
+    // Polling pauses while the tab is hidden; the next visible tick reads again.
+    const id = setInterval(() => {
+      if (!document.hidden) setTick(t => t + 1);
+    }, intervalMs);
     return () => clearInterval(id);
   }, [intervalMs]);
 

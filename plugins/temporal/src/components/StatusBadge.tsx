@@ -4,7 +4,13 @@
  */
 
 import type { ReactNode } from 'react';
-import { ageText, freshnessOf, type RunStatus, type StageState } from '@acarmisc/backstage-plugin-temporal-common';
+import {
+  ageText,
+  freshnessOf,
+  thresholdsFor,
+  type RunStatus,
+  type StageState,
+} from '@acarmisc/backstage-plugin-temporal-common';
 
 const RUN_COLORS: Record<RunStatus, string> = {
   RUNNING: '#3b82f6',
@@ -17,7 +23,8 @@ const RUN_COLORS: Record<RunStatus, string> = {
   UNKNOWN: '#64748b',
 };
 
-const STAGE_COLORS: Record<StageState, string> = {
+/** Colour per stage state, shared by the diagram, the timeline and the badges. */
+export const STAGE_COLORS: Record<StageState, string> = {
   pending: '#94a3b8',
   running: '#3b82f6',
   ok: '#16a34a',
@@ -25,6 +32,7 @@ const STAGE_COLORS: Record<StageState, string> = {
   failed: '#dc2626',
   retrying: '#ea580c',
   'waiting-approval': '#f59e0b',
+  cancelled: '#64748b',
 };
 
 function Pill({ color, children, title }: { color: string; children: ReactNode; title?: string }) {
@@ -57,9 +65,9 @@ export function StageStateBadge({ state }: { state: StageState }) {
 
 const FRESH_COLORS = { fresh: '#16a34a', stale: '#d97706', old: '#dc2626', never: '#64748b' } as const;
 
-/** Age of the last success, coloured by the freshness thresholds. */
-export function FreshnessBadge({ lastSuccessAt }: { lastSuccessAt?: string }) {
-  const { freshness, ageHours } = freshnessOf(lastSuccessAt);
+/** Age of the last success, coloured by the thresholds of the stream's schedule (or the defaults). */
+export function FreshnessBadge({ lastSuccessAt, intervalSeconds }: { lastSuccessAt?: string; intervalSeconds?: number }) {
+  const { freshness, ageHours } = freshnessOf(lastSuccessAt, undefined, thresholdsFor(intervalSeconds));
   if (freshness === 'never') {
     return <Pill color={FRESH_COLORS.never}>no success yet</Pill>;
   }

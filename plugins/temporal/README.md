@@ -110,8 +110,18 @@ metadata:
 
 The `TemporalTab` appears on entities that have the `temporal.io/stream` annotation. It displays:
 - Stream name and latest run status
-- Freshness badge (last success time)
+- Freshness badge (last success time, judged against the stream's schedule)
 - Link to all runs
+
+### Workflow Page
+
+`WorkflowPage` (`/temporal/workflow?cluster=&namespace=&workflowId=&runId=`) shows one
+execution. Its steps are drawn in a Diagram tab, where repeated polls fold into one node
+with a count (`×31, 2 failed`), and in a Timeline tab, with one line per step and every
+poll as a bar. Steps in flight come from the backend's `pendingActivities`; work without an
+outcome in a closed run is shown as cancelled. Markdown set by the workflow (`staticDetails`,
+and `currentDetails` of a live or finished run) is rendered sanitised. A running workflow is
+re-read every ten seconds while the tab is visible.
 
 ### Entity Card
 

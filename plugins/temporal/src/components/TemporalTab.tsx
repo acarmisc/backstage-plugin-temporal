@@ -28,7 +28,7 @@ export function TemporalTab() {
       <p style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
         <strong>{entity.stream}</strong>
         {summary?.lastRun ? <RunStatusBadge status={summary.lastRun.status} /> : <span>no runs</span>}
-        <FreshnessBadge lastSuccessAt={summary?.lastSuccess?.startTime} />
+        <FreshnessBadge lastSuccessAt={summary?.lastSuccess?.startTime} intervalSeconds={summary?.schedule?.intervalSeconds} />
         <a href={streamLink({ cluster: entity.cluster, namespace: entity.namespace, name: entity.stream })}>
           All runs
         </a>

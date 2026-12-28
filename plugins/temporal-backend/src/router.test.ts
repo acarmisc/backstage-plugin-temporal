@@ -4,6 +4,7 @@
  */
 
 import express from 'express';
+import { once } from 'events';
 import type { AddressInfo } from 'net';
 import { AuthorizeResult } from '@backstage/plugin-permission-common';
 import {
@@ -34,7 +35,9 @@ async function start(decide: Decision, service: Partial<TemporalService>) {
     const status = { InputError: 400, NotFoundError: 404 }[err.name] ?? 500;
     res.status(status).json({ error: err.message });
   });
-  const server = app.listen(0);
+  // Bind the address the tests call: on `::`, another process can own the same port on 127.0.0.1.
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
   const { port } = server.address() as AddressInfo;
   return {
     url: `http://127.0.0.1:${port}/api/temporal`,
@@ -183,6 +186,43 @@ describe('temporal router', () => {
       expect(getHistory).toHaveBeenCalledWith('staging', 'kb', 'run-1', 'run-2', true);
     } finally {
       await server.close();
+    }
+  });
+});
+
+describe('live details route', () => {
+  it('asks the service for live details only with temporal.run.read', async () => {
+    const getLiveDetails = jest.fn(async () => ({}));
+    const granted = await start(() => AuthorizeResult.ALLOW, { getLiveDetails: getLiveDetails as never });
+    try {
+      const res = await fetch(`${granted.url}/workflows/kb/stream%2Fa%2F1/run-1/live-details?cluster=staging`);
+      expect(res.status).toBe(200);
+      expect(getLiveDetails).toHaveBeenCalledWith('staging', 'kb', 'stream/a/1', 'run-1', true);
+    } finally {
+      await granted.close();
+    }
+    const withheld = await start(
+      name => (name === temporalRunReadPermission.name ? AuthorizeResult.DENY : AuthorizeResult.ALLOW),
+      { getLiveDetails: getLiveDetails as never },
+    );
+    try {
+      const res = await fetch(`${withheld.url}/workflows/kb/stream%2Fa%2F1/run-1/live-details?cluster=staging`);
+      expect(res.status).toBe(200);
+      expect(getLiveDetails).toHaveBeenLastCalledWith('staging', 'kb', 'stream/a/1', 'run-1', false);
+    } finally {
+      await withheld.close();
+    }
+  });
+
+  it('refuses live details without temporal.read', async () => {
+    const getLiveDetails = jest.fn(async () => ({}));
+    const denied = await start(() => AuthorizeResult.DENY, { getLiveDetails: getLiveDetails as never });
+    try {
+      const res = await fetch(`${denied.url}/workflows/kb/run-1/run-2/live-details?cluster=staging`);
+      expect(res.status).toBe(403);
+      expect(getLiveDetails).not.toHaveBeenCalled();
+    } finally {
+      await denied.close();
     }
   });
 });

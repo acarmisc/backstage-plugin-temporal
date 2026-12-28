@@ -15,7 +15,19 @@ export const DEFAULT_REDACTION_PATTERNS = [
 ];
 
 const MASK = '[REDACTED]';
-const SENSITIVE_KEY = /(token|secret|password|passwd|key|credential|auth)/i;
+
+const SENSITIVE_KEY = /token|secret|passw|passphrase|pwd|key|credential|auth|bearer|cookie/i;
+// Removed from the key before matching, so `author` is visible while `author_token` is not.
+const HARMLESS_WORDS = /author(?!i[sz])|keyword|keyboard|tokenizer/gi;
+
+/** Masks when in doubt: only known harmless words and numeric `tokens` counts are let through. */
+function isSensitiveKey(key: string, value: unknown): boolean {
+  let name = key.replace(HARMLESS_WORDS, '');
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    name = name.replace(/tokens/gi, '');
+  }
+  return SENSITIVE_KEY.test(name);
+}
 
 export interface Redactor {
   /** Redacts secrets, then truncates to `maxLength` characters. */
@@ -49,7 +61,7 @@ export function createRedactor(options: {
     return Object.fromEntries(
       Object.entries(value).map(([key, item]) => [
         key,
-        SENSITIVE_KEY.test(key) ? MASK : deep(item),
+        isSensitiveKey(key, item) ? MASK : deep(item),
       ]),
     );
   };
@@ -72,7 +84,7 @@ export function createRedactor(options: {
       return Object.fromEntries(
         Object.entries(value).map(([key, item]) => [
           key,
-          SENSITIVE_KEY.test(key) ? MASK : item,
+          isSensitiveKey(key, item) ? MASK : item,
         ]),
       );
     },

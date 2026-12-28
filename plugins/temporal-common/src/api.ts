@@ -13,7 +13,9 @@ export type StageState =
   | 'warn'
   | 'failed'
   | 'retrying'
-  | 'waiting-approval';
+  | 'waiting-approval'
+  /** The run closed (terminated, cancelled, timed out) before the stage finished. */
+  | 'cancelled';
 
 /** Status of the Temporal workflow execution itself. */
 export type RunStatus =
@@ -64,7 +66,13 @@ export interface RunDetail extends RunSummary {
 export interface StreamSummary {
   name: string;
   /** Cron is shown on the run detail; the list only knows the schedule state. */
-  schedule?: { cron?: string; paused: boolean; nextRunTime?: string };
+  schedule?: {
+    cron?: string;
+    paused: boolean;
+    nextRunTime?: string;
+    /** Longest gap between upcoming runs. Feed it to `thresholdsFor`. */
+    intervalSeconds?: number;
+  };
   lastRun?: RunSummary;
   lastSuccess?: RunSummary;
   /** Statuses of the most recent runs, newest first. */
@@ -112,6 +120,9 @@ export interface WorkflowExecutionDetail extends TemporalWorkflowSummary {
   /** Decoded workflow input/result. Only sent with `temporal.run.read`, sensitive keys masked. */
   input?: unknown;
   result?: unknown;
+  /** Summary and Markdown details set when the workflow started. Only sent with `temporal.run.read`. */
+  staticSummary?: string;
+  staticDetails?: string;
   /** Failure message, redacted. */
   failure?: string;
   uiUrl?: string;
@@ -124,12 +135,34 @@ export interface TemporalHistoryEvent {
   eventType: string;
   /** Raw event attributes. Payloads are decoded only with `temporal.run.read`. */
   attributes: Record<string, unknown>;
+  /** User metadata summary of an activity or timer. Only sent with `temporal.run.read`, redacted. */
+  summary?: string;
+}
+
+/**
+ * An activity that has not closed yet. Temporal writes `ActivityTaskStarted` to the history only
+ * when the activity closes, so this is the only way to know that it is running or retrying.
+ */
+export interface PendingActivitySummary {
+  activityId: string;
+  state: 'scheduled' | 'started' | 'cancel-requested';
+  attempt: number;
+  lastStartedTime?: string;
+  /** Redacted. */
+  lastFailure?: string;
 }
 
 export interface WorkflowHistoryResponse {
   events: TemporalHistoryEvent[];
   /** True when the history was longer than the backend's event cap. */
   truncated: boolean;
+  pendingActivities: PendingActivitySummary[];
+}
+
+/** `GET /workflows/:namespace/:workflowId/:runId/live-details`: Markdown the workflow sets while it runs. */
+export interface WorkflowLiveDetails {
+  /** Absent without `temporal.run.read`, when the workflow sets none, or when no worker answers. */
+  currentDetails?: string;
 }
 
 export interface ScheduleSpecView {

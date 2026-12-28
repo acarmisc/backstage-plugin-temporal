@@ -9,6 +9,7 @@ import {
   ClusterHealth,
   ClusterSummary,
   parseWorkflowDefinition,
+  PendingActivitySummary,
   RunDetail,
   RunStatus,
   RunSummary,
@@ -23,6 +24,7 @@ import {
   WorkflowGraph,
   WorkflowHistoryResponse,
   WorkflowListResponse,
+  WorkflowLiveDetails,
 } from '@acarmisc/backstage-plugin-temporal-common';
 import { ClusterConfig, TemporalConfig } from './config';
 import { TtlCache } from './cache';
@@ -32,6 +34,7 @@ import {
   HistoryEvent,
   PendingActivity,
   stageNamesOf,
+  TimestampLike,
   timestampDate,
   toHistoryEvent,
   workflowInputOf,
@@ -43,6 +46,8 @@ import { OAuthTokenProvider } from './oauth';
 const MAX_STREAM_SCAN = 500; // default scan bound; configured per cluster in TemporalConfig
 const MAX_HISTORY_EVENTS = 2000;
 const MAX_SCHEDULES = 200;
+const LIVE_DETAILS_TIMEOUT_MS = 3000; // the query needs a live worker; do not hold the page for longer
+const WORKFLOW_METADATA_QUERY = '__temporal_workflow_metadata'; // built-in query, returns currentDetails
 const SCHEDULE_SUFFIX = /-\d{4}-\d{2}-\d{2}T[\d:.]+Z$/;
 
 /** Statuses the workflow list can filter on. */
@@ -187,6 +192,24 @@ export class TemporalService {
       }
 
       const schedules = await this.schedules(client, cluster);
+      // The scan keeps only the newest runs, so a rare (weekly) stream can drop out of it: ask
+      // for the newest runs of each scheduled stream that has no success in the scan.
+      const rare = [...schedules.keys()].filter(
+        name => !(runsByStream.get(name) ?? []).some(run => run.status === 'COMPLETED'),
+      );
+      const extra = await mapLimit(rare, 5, name =>
+        this.cache
+          .getOrLoad(`stream-runs:${cluster.name}:${namespace}:${name}`, () =>
+            this.recentRuns(client, cluster, name, 10, 100),
+          )
+          .catch(() => [] as RunSummary[]), // a failed lookup must not fail the whole page
+      );
+      rare.forEach((name, index) => {
+        const current = runsByStream.get(name) ?? [];
+        const seen = new Set(current.map(run => run.workflowId));
+        runsByStream.set(name, [...current, ...extra[index].filter(run => !seen.has(run.workflowId))]);
+      });
+
       const names = new Set([...runsByStream.keys(), ...schedules.keys()]);
       return [...names].sort().map((name): StreamSummary => {
         const runs = (runsByStream.get(name) ?? []).sort(byStartDesc);
@@ -210,10 +233,26 @@ export class TemporalService {
   ): Promise<RunSummary[]> {
     const cluster = this.assertAllowed(clusterName, namespace);
     const client = await this.client(cluster, namespace);
+    return this.recentRuns(client, cluster, stream, limit);
+  }
+
+  /**
+   * Newest runs of one stream from visibility, at most `limit`. `maxScan` bounds the rows read when
+   * other streams share the name prefix (`crm` and `crm-jira`).
+   */
+  private async recentRuns(
+    client: Client,
+    cluster: ClusterConfig,
+    stream: string,
+    limit: number,
+    maxScan = Infinity,
+  ): Promise<RunSummary[]> {
     const prefix = `${cluster.streamPrefix}${stream}`;
     const query = `${this.visibilityQuery(cluster)} AND WorkflowId STARTS_WITH "${escapeQuery(prefix)}"`;
     const runs: RunSummary[] = [];
+    let scanned = 0;
     for await (const info of client.workflow.list({ query })) {
+      if (++scanned > maxScan) break;
       if (streamNameOf(info.workflowId, cluster.streamPrefix) !== stream) {
         continue;
       }
@@ -338,13 +377,19 @@ export class TemporalService {
       ?.workflowExecutionCompletedEventAttributes;
     const failed = history.find(event => event.workflowExecutionFailedEventAttributes)
       ?.workflowExecutionFailedEventAttributes;
-    // Copy through JSON so Dates become ISO strings. Not redacted: names like
-    // CustomKeywordField would match SENSITIVE_KEY.
+    // Copy through JSON so Dates become ISO strings. Not redacted: attribute names are schema, not user data.
     const searchAttributes = JSON.parse(
       JSON.stringify(description.searchAttributes ?? {}),
     ) as Record<string, unknown>;
     const scheduled = Array.isArray(searchAttributes.TemporalScheduledById)
       ? searchAttributes.TemporalScheduledById[0]
+      : undefined;
+    // Decoded by the data converter: a payload that does not decode is dropped, not fatal.
+    const staticSummary = includePayloads
+      ? await description.staticSummary().catch(() => undefined)
+      : undefined;
+    const staticDetails = includePayloads
+      ? await description.staticDetails().catch(() => undefined)
       : undefined;
 
     return {
@@ -365,6 +410,9 @@ export class TemporalService {
       result: includePayloads
         ? this.redactor.deep(decodeFirstPayload(completed?.result))
         : undefined,
+      staticSummary: typeof staticSummary === 'string' ? this.redactor.text(staticSummary) : undefined,
+      // Details can be long: masked, not truncated.
+      staticDetails: typeof staticDetails === 'string' ? (this.redactor.deep(staticDetails) as string) : undefined,
       memo: includePayloads && description.memo
         ? (this.redactor.deep(description.memo) as Record<string, unknown>)
         : undefined,
@@ -382,14 +430,69 @@ export class TemporalService {
   ): Promise<WorkflowHistoryResponse> {
     const cluster = this.assertAllowed(clusterName, namespace);
     const client = await this.client(cluster, namespace);
-    const events = (await client.workflow.getHandle(workflowId, runId).fetchHistory()).events ?? [];
+    const handle = client.workflow.getHandle(workflowId, runId);
+    const [history, pendingActivities] = await Promise.all([
+      handle.fetchHistory(),
+      // Pending activities are not in the history until they close. A failed describe leaves the list empty.
+      handle.describe().then(
+        description =>
+          pendingActivitiesOf(
+            (description.raw.pendingActivities ?? []) as RawPendingActivity[],
+            this.redactor,
+          ),
+        () => [],
+      ),
+    ]);
+    const events = history.events ?? [];
     return {
       events: events.slice(0, MAX_HISTORY_EVENTS).map((event): TemporalHistoryEvent => {
         const mapped = toHistoryEvent(event, includePayloads);
-        return { ...mapped, attributes: this.redactor.deep(mapped.attributes) as Record<string, unknown> };
+        return {
+          ...mapped,
+          attributes: this.redactor.deep(mapped.attributes) as Record<string, unknown>,
+          summary: this.redactor.text(mapped.summary),
+        };
       }),
       truncated: events.length > MAX_HISTORY_EVENTS,
+      pendingActivities,
     };
+  }
+
+  /**
+   * Markdown the workflow sets while it runs, asked of its live worker. Without `includeDetails`
+   * nothing is queried. Cached per run; `{}` when no worker answers in time or the query fails.
+   */
+  async getLiveDetails(
+    clusterName: string,
+    namespace: string,
+    workflowId: string,
+    runId: string,
+    includeDetails: boolean,
+  ): Promise<WorkflowLiveDetails> {
+    const cluster = this.assertAllowed(clusterName, namespace);
+    if (!includeDetails) {
+      return {};
+    }
+    return this.cache.getOrLoad(`live:${cluster.name}/${namespace}/${workflowId}/${runId}`, async () => {
+      try {
+        const client = await this.client(cluster, namespace);
+        // Raw call: Python workers answer in json/protobuf, which the SDK's handle.query() cannot decode.
+        const { queryResult } = await withTimeout(
+          client.workflowService.queryWorkflow({
+            namespace,
+            execution: { workflowId, runId },
+            query: { queryType: WORKFLOW_METADATA_QUERY },
+          }),
+          LIVE_DETAILS_TIMEOUT_MS,
+        );
+        const metadata = decodeFirstPayload(queryResult) as { currentDetails?: unknown } | undefined;
+        return typeof metadata?.currentDetails === 'string'
+          ? { currentDetails: this.redactor.deep(metadata.currentDetails) as string }
+          : {};
+      } catch {
+        return {}; // no answer from a worker, or the run cannot be queried
+      }
+    });
   }
 
   /** A schedule's spec, policies and recent actions. Its action arguments are never sent. */
@@ -484,15 +587,16 @@ export class TemporalService {
   ): Promise<Map<string, NonNullable<StreamSummary['schedule']>>> {
     const result = new Map<string, NonNullable<StreamSummary['schedule']>>();
     for await (const summary of client.schedule.list()) {
-      if (!summary.scheduleId.startsWith(cluster.streamPrefix)) {
+      const name = scheduleNameOf(summary.scheduleId, cluster.streamPrefix);
+      if (name === undefined) {
         continue;
       }
-      const name = summary.scheduleId.slice(cluster.streamPrefix.length);
       const next = summary.info?.nextActionTimes?.[0];
       // The cron expression is in the run input (graph.meta.schedule), not in the schedule summary.
       result.set(name, {
         paused: summary.state?.paused ?? false,
         nextRunTime: next ? new Date(next).toISOString() : undefined,
+        intervalSeconds: intervalSecondsOf(summary.spec, summary.info?.nextActionTimes),
       });
     }
     return result;
@@ -532,6 +636,84 @@ export function streamNameOf(workflowId: string, prefix: string): string | undef
   const slash = rest.indexOf('/');
   const name = (slash === -1 ? rest : rest.slice(0, slash)).replace(SCHEDULE_SUFFIX, '');
   return name === '' ? undefined : name;
+}
+
+/**
+ * Stream name of a schedule. kbflow names schedules `stream-<name>` while its workflow ids
+ * use `stream/<name>-<timestamp>`, so both forms of the prefix are accepted.
+ */
+export function scheduleNameOf(scheduleId: string, prefix: string): string | undefined {
+  const dashed = prefix.endsWith('/') ? `${prefix.slice(0, -1)}-` : prefix;
+  const matched = [prefix, dashed].find(candidate => scheduleId.startsWith(candidate));
+  const name = matched === undefined ? '' : scheduleId.slice(matched.length);
+  return name === '' ? undefined : name;
+}
+
+type Calendar = NonNullable<NonNullable<ScheduleSummary['spec']>['calendars']>[number];
+type Ranges = ReadonlyArray<{ start: unknown; end?: unknown; step?: number }> | undefined;
+
+const DAYS = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
+const MONTHS = [
+  'JANUARY', 'FEBRUARY', 'MARCH', 'APRIL', 'MAY', 'JUNE',
+  'JULY', 'AUGUST', 'SEPTEMBER', 'OCTOBER', 'NOVEMBER', 'DECEMBER',
+];
+
+/** Distinct values a calendar field matches within [min, max]. Day and month names map to numbers. */
+function fieldSize(ranges: Ranges, min: number, max: number, names?: readonly string[]): number {
+  const toNumber = (value: unknown) =>
+    typeof value === 'number' ? value : (names?.indexOf(String(value)) ?? -1) + min;
+  const values = new Set<number>();
+  for (const range of ranges ?? []) {
+    const end = toNumber(range.end === undefined ? range.start : range.end);
+    for (let value = toNumber(range.start); value <= end; value += range.step || 1) {
+      if (value >= min && value <= max) values.add(value);
+    }
+  }
+  return values.size;
+}
+
+const matchesAll = (ranges: Ranges, min: number, max: number, names?: readonly string[]) =>
+  fieldSize(ranges, min, max, names) === max - min + 1;
+const matchesOne = (ranges: Ranges, min: number, max: number, names?: readonly string[]) =>
+  fieldSize(ranges, min, max, names) === 1;
+
+/** Period of a calendar that is plainly hourly, daily or weekly; undefined for anything else. */
+function periodOfCalendar(calendar: Calendar): number | undefined {
+  if (!matchesOne(calendar.second, 0, 59) || !matchesOne(calendar.minute, 0, 59)) return undefined;
+  // The SDK decodes `*` as full ranges and an unset year as no range at all.
+  if (!matchesAll(calendar.dayOfMonth, 1, 31) || !matchesAll(calendar.month, 1, 12, MONTHS)) return undefined;
+  if (calendar.year?.length) return undefined;
+  const everyDay = matchesAll(calendar.dayOfWeek, 0, 6, DAYS);
+  if (everyDay && matchesAll(calendar.hour, 0, 23)) return 3600;
+  if (everyDay && matchesOne(calendar.hour, 0, 23)) return 86400;
+  if (matchesOne(calendar.dayOfWeek, 0, 6, DAYS) && matchesOne(calendar.hour, 0, 23)) return 604800;
+  return undefined;
+}
+
+/** Interval from the spec alone: one `every` and nothing else, or one plain calendar. */
+function intervalFromSpec(spec: ScheduleSummary['spec']): number | undefined {
+  const intervals = spec?.intervals ?? [];
+  const calendars = spec?.calendars ?? [];
+  if (spec?.skip?.length) return undefined;
+  if (intervals.length === 1 && calendars.length === 0) {
+    return Math.round(intervals[0].every / 1000) || undefined;
+  }
+  if (calendars.length === 1 && intervals.length === 0) return periodOfCalendar(calendars[0]);
+  return undefined;
+}
+
+/**
+ * Cadence of a schedule in seconds: the longest gap between its upcoming times. With fewer than
+ * two upcoming times (the list API may return few), only a simple spec is read; otherwise undefined.
+ */
+export function intervalSecondsOf(
+  spec: ScheduleSummary['spec'],
+  nextActionTimes: Array<Date | string> = [],
+): number | undefined {
+  const times = nextActionTimes.map(time => new Date(time).getTime()).sort((a, b) => a - b);
+  if (times.length < 2) return intervalFromSpec(spec);
+  const gap = Math.max(...times.slice(1).map((time, index) => time - times[index]));
+  return gap > 0 ? Math.round(gap / 1000) : undefined;
 }
 
 function specViewOf(spec?: ScheduleSummary['spec']): ScheduleSpecView {
@@ -632,6 +814,59 @@ async function defaultConnect(cluster: ClusterConfig): Promise<Connection> {
     oauth?.close();
     throw error;
   }
+}
+
+/** PendingActivityInfo from DescribeWorkflowExecution. The state is the enum number or its name. */
+interface RawPendingActivity {
+  activityId?: string;
+  state?: number | string;
+  attempt?: number;
+  lastStartedTime?: TimestampLike | null;
+  lastFailure?: { message?: string | null } | null;
+}
+
+const PENDING_STATES: Partial<Record<string, PendingActivitySummary['state']>> = {
+  1: 'scheduled',
+  2: 'started',
+  3: 'cancel-requested',
+  4: 'scheduled', // paused: waiting, not running
+  5: 'started', // pause requested: the attempt still runs
+  PENDING_ACTIVITY_STATE_SCHEDULED: 'scheduled',
+  PENDING_ACTIVITY_STATE_STARTED: 'started',
+  PENDING_ACTIVITY_STATE_CANCEL_REQUESTED: 'cancel-requested',
+  PENDING_ACTIVITY_STATE_PAUSED: 'scheduled',
+  PENDING_ACTIVITY_STATE_PAUSE_REQUESTED: 'started',
+};
+
+function pendingActivitiesOf(raw: RawPendingActivity[], redactor: Redactor): PendingActivitySummary[] {
+  return raw.flatMap((activity): PendingActivitySummary[] => {
+    const state = PENDING_STATES[String(activity.state)];
+    // Unknown states are left out rather than guessed.
+    if (!state || !activity.activityId) return [];
+    return [{
+      activityId: activity.activityId,
+      state,
+      attempt: activity.attempt || 1,
+      lastStartedTime: activity.lastStartedTime
+        ? timestampDate(activity.lastStartedTime).toISOString()
+        : undefined,
+      lastFailure: redactor.text(activity.lastFailure?.message ?? undefined),
+    }];
+  });
+}
+
+/** Maps items with at most `limit` calls in flight, keeping the input order. */
+async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = [];
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await fn(items[index]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {

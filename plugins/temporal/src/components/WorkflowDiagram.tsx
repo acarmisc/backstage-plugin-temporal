@@ -36,6 +36,7 @@ const STATE_COLORS: Record<StageState, string> = {
   failed: '#dc2626',
   retrying: '#ea580c',
   'waiting-approval': '#f59e0b',
+  cancelled: '#64748b',
 };
 
 interface StageData extends Record<string, unknown> {

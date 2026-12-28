@@ -192,6 +192,22 @@ export function createRouter({
     );
   });
 
+  // Markdown the workflow sets while it runs: asked of the live worker, so cached per run.
+  router.get('/workflows/:namespace/:workflowId/:runId/live-details', async (req, res) => {
+    if (!(await guard(req, res))) return;
+    const cluster = required(req.query.cluster, 'cluster');
+    const includeDetails = await allowed(req, runReadPermission);
+    res.json(
+      await service.getLiveDetails(
+        cluster,
+        req.params.namespace,
+        req.params.workflowId,
+        req.params.runId,
+        includeDetails,
+      ),
+    );
+  });
+
   router.get('/schedules', async (req, res) => {
     if (!(await guard(req, res))) return;
     const cluster = required(req.query.cluster, 'cluster');

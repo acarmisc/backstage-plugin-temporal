@@ -45,6 +45,7 @@ export interface HistoryEvent {
     scheduledEventId?: unknown;
     failure?: { message?: string | null } | null;
   } | null;
+  activityTaskCanceledEventAttributes?: { scheduledEventId?: unknown } | null;
 }
 
 /** A pending activity attempt, from DescribeWorkflowExecution. */
@@ -136,9 +137,17 @@ interface Attempt {
   started: boolean;
   result?: ActivityResult;
   failure?: string;
+  canceled?: boolean;
 }
 
-const FINISHED: RunStatus[] = ['COMPLETED', 'FAILED', 'CANCELED', 'TERMINATED', 'TIMED_OUT'];
+const FINISHED: RunStatus[] = [
+  'COMPLETED',
+  'FAILED',
+  'CANCELED',
+  'TERMINATED',
+  'TIMED_OUT',
+  'CONTINUED_AS_NEW',
+];
 
 /**
  * Derives the state of every stage from the history of a run.
@@ -194,7 +203,8 @@ export function deriveStages(input: DeriveInput): {
     const completed = event.activityTaskCompletedEventAttributes;
     const failed = event.activityTaskFailedEventAttributes;
     const timedOut = event.activityTaskTimedOutEventAttributes;
-    const outcome = started ?? completed ?? failed ?? timedOut;
+    const canceled = event.activityTaskCanceledEventAttributes;
+    const outcome = started ?? completed ?? failed ?? timedOut ?? canceled;
     const attempt = outcome && attempts.get(idOf(outcome.scheduledEventId));
     if (!attempt) {
       continue;
@@ -203,6 +213,8 @@ export function deriveStages(input: DeriveInput): {
       attempt.started = true;
     } else if (completed) {
       attempt.result = decodeFirstPayload(completed.result) as ActivityResult | undefined;
+    } else if (canceled) {
+      attempt.canceled = true;
     } else {
       const message = (failed ?? timedOut)?.failure?.message;
       attempt.failure = message ?? (timedOut ? 'timed out' : 'failed');
@@ -237,9 +249,13 @@ export function deriveStages(input: DeriveInput): {
     };
 
     if (attempt?.result) {
+      // A kbflow result can report its own failure: that must not read as ok.
+      let state: StageState = 'ok';
+      if (attempt.result.status === 'warn') state = 'warn';
+      if (attempt.result.status === 'failed') state = 'failed';
       return {
         ...base,
-        state: attempt.result.status === 'warn' ? 'warn' : 'ok',
+        state,
         exit: attempt.result.exit,
         seconds: attempt.result.seconds,
         tail: attempt.result.tail,
@@ -247,6 +263,10 @@ export function deriveStages(input: DeriveInput): {
     }
     if (attempt?.failure !== undefined) {
       return { ...base, state: 'failed', error: attempt.failure };
+    }
+    // The run closed before the activity reported: it was cut short, not still running.
+    if (attempt && (attempt.canceled || finished)) {
+      return { ...base, state: 'cancelled' };
     }
     if (attempt && pending && (pending.attempt ?? 1) > 1) {
       return {
@@ -282,11 +302,17 @@ export function toHistoryEvent(event: object, includePayloads: boolean): Tempora
   const record = event as Record<string, unknown>;
   const key = Object.keys(record).find(name => name.endsWith('EventAttributes') && record[name]) ?? '';
   const type = key.slice(0, -'EventAttributes'.length);
+  // The summary is the user metadata of an activity or timer: a payload, so it is withheld without payloads.
+  const metadata = record.userMetadata as { summary?: { data?: Uint8Array | string | null } | null } | null | undefined;
+  const decoded = includePayloads
+    ? decodeFirstPayload({ payloads: [metadata?.summary ?? null] })
+    : undefined;
   return {
     eventId: Number(String(record.eventId)),
     eventTime: timestampDate(record.eventTime as TimestampLike).toISOString(),
     eventType: type.charAt(0).toUpperCase() + type.slice(1),
     attributes: (plainValue(record[key], includePayloads) ?? {}) as Record<string, unknown>,
+    summary: typeof decoded === 'string' ? decoded : undefined,
   };
 }
 

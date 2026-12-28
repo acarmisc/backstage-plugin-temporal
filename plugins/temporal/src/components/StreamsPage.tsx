@@ -96,7 +96,10 @@ export function StreamsPage() {
       title: 'Last success',
       sorting: false,
       render: stream => (
-        <FreshnessBadge lastSuccessAt={stream.lastSuccess?.startTime} />
+        <FreshnessBadge
+          lastSuccessAt={stream.lastSuccess?.startTime}
+          intervalSeconds={stream.schedule?.intervalSeconds}
+        />
       ),
     },
     {
